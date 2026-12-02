@@ -26,10 +26,21 @@ def _truncate_tables():
     with engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE operations, sessions, events, calendars, users "
-                "RESTART IDENTITY CASCADE"
+                "TRUNCATE TABLE mirror_annotations, subscriptions, operations, sessions, "
+                "events, calendars, users RESTART IDENTITY CASCADE"
             )
         )
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _fresh_sources():
+    """每个用例前重置进程内源模拟端为 demo 初始态，避免跨用例污染。"""
+    from app.source_sim import SOURCE
+    from app.source_seed import seed_source
+
+    SOURCE.reset()
+    seed_source(reset=False)
     yield
 
 

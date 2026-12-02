@@ -15,6 +15,7 @@ from ..models import Calendar, Event, User
 from ..operations import finish_operation, prepare_operation
 from ..schemas import EventCreate, EventMove, EventUpdate
 from ..security import new_operation_id
+from .subscriptions import guard_local_only
 
 router = APIRouter(prefix="/api/events", tags=["events"])
 
@@ -85,6 +86,17 @@ def create_event(
     cached, rec = _begin(db, user, op_id, "event.create", payload)
     if cached is not None:
         return cached
+    # 只读守护：不能把本地事件建进订阅镜像日历
+    cal = db.get(Calendar, body.calendar_id)
+    if cal is not None and (cal.kind or "local") == "mirror":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "MIRROR_CALENDAR_READONLY",
+                "message": "订阅镜像日历是只读的，不能向其中创建本地事件",
+                "calendar_id": body.calendar_id,
+            },
+        )
     try:
         ev, conflicts = svc.create_event(db, user, body)
     except svc.ApiError as exc:
@@ -114,6 +126,7 @@ def update_event(
     cached, rec = _begin(db, user, op_id, "event.update", payload)
     if cached is not None:
         return cached
+    guard_local_only(db, user, uid)
     try:
         ev, conflicts = svc.update_event(db, user, uid, body)
     except svc.ApiError as exc:
@@ -143,6 +156,7 @@ def move_event(
     cached, rec = _begin(db, user, op_id, "event.move", payload)
     if cached is not None:
         return cached
+    guard_local_only(db, user, uid)
     try:
         ev, conflicts = svc.move_event(db, user, uid, body)
     except svc.ApiError as exc:
@@ -176,6 +190,7 @@ def delete_event(
     cached, rec = _begin(db, user, op_id, "event.delete", payload)
     if cached is not None:
         return cached
+    guard_local_only(db, user, uid)
     try:
         svc.delete_event(db, user, uid, expected_revision)
     except svc.ApiError as exc:

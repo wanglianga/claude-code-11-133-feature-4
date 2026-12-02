@@ -19,7 +19,6 @@ export interface CalendarInfo {
   is_visible: boolean;
   created_at?: string | null;
 }
-
 export interface EventInfo {
   id: number;
   uid: string;
@@ -32,6 +31,12 @@ export interface EventInfo {
   duration_min: number;
   revision: number;
   seed_key?: string | null;
+  // 订阅镜像标记
+  origin?: 'local' | 'mirror';
+  subscription_id?: number | null;
+  source_id?: string | null;
+  source_event_no?: number | null;
+  is_mirror?: boolean;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -82,6 +87,14 @@ export interface Slice {
   layout_start: number;
   layout_end: number;
   geometry: GeometryPiece[];
+  // 订阅镜像标记（本地事件为 local / 无）
+  origin?: 'local' | 'mirror';
+  is_mirror?: boolean;
+  source_id?: string | null;
+  source_event_no?: number | null;
+  local_color?: string | null;
+  private_note?: string;
+  has_private_note?: boolean;
 }
 
 export interface Anomaly {
@@ -169,6 +182,99 @@ export interface MutationResult {
   conflicts?: EventInfo[];
   conflict_count?: number;
   operation_id?: string;
+}
+
+// ---- 只读日历订阅 ----
+export interface SourceInfo {
+  source_id: string;
+  name: string;
+  snapshot_id: number;
+  event_count: number;
+  latest_seq: number;
+  retained_from: number;
+}
+
+export interface SubscriptionInfo {
+  id: number;
+  owner_id: number;
+  source_id: string;
+  source_name: string;
+  calendar_id: number | null;
+  protocol: 'snapshot' | 'incremental';
+  color: string;
+  is_active: boolean;
+  generation: number;
+  cursor: number;
+  snapshot_id: number;
+  listing_hash: string | null;
+  last_sync_at: string | null;
+  last_sync_mode: string | null;
+  mirror_count?: number | null;
+  orphaned_note_count?: number | null;
+  created_at?: string | null;
+}
+
+export interface MirrorItem {
+  event: {
+    uid: string;
+    title: string;
+    start_utc_min: number;
+    end_utc_min: number;
+    revision: number;
+    source_event_no: number;
+    source_id: string;
+    origin: 'mirror';
+    is_mirror: true;
+  };
+  local_color: string | null;
+  private_note: string;
+  annotation_status: 'attached' | 'orphaned' | null;
+}
+
+export interface MirrorView {
+  subscription: SubscriptionInfo;
+  items: MirrorItem[];
+  orphaned_annotations: AnnotationInfo[];
+}
+
+export interface AnnotationInfo {
+  id: number;
+  source_id: string;
+  source_event_no: number;
+  color: string | null;
+  note: string;
+  status: 'attached' | 'orphaned';
+  last_title: string | null;
+  last_start_utc_min: number | null;
+  last_end_utc_min: number | null;
+  updated_at: string | null;
+}
+
+export interface SyncResult {
+  mode: string;
+  snapshot_id?: number;
+  listing_hash?: string;
+  cursor_after?: number;
+  rebuilt_after_expiry?: boolean;
+  stats?: Record<string, number>;
+  pages?: number;
+  listed_total?: number;
+  subscription?: SubscriptionInfo;
+}
+
+export interface SubscriptionStats {
+  subscription_id: number;
+  source_id: string;
+  mirror_count: number;
+  snapshot_id: number;
+  source_total: number;
+  cursor: number;
+  latest_seq: number;
+  full_listing_bytes: number;
+  full_listing_requests: number;
+  incremental_bytes: number;
+  incremental_requests: number;
+  pending_changes: number;
 }
 
 export class ApiClientError extends Error {
@@ -308,4 +414,45 @@ export const api = {
       `/calendar/day-layout?${p.toString()}`,
     );
   },
+
+  // ---- 只读日历订阅 ----
+  sources: () => request<{ sources: SourceInfo[] }>('GET', '/sources'),
+  subscriptions: () => request<{ subscriptions: SubscriptionInfo[] }>('GET', '/subscriptions'),
+  subscribe: (sourceId: string, protocol: 'snapshot' | 'incremental', color?: string) =>
+    request<{ subscription: SubscriptionInfo }>('POST', '/subscriptions', {
+      source_id: sourceId,
+      protocol,
+      ...(color ? { color } : {}),
+    }),
+  syncSubscription: (id: number, body?: { mode?: 'auto' | 'snapshot' | 'incremental'; rebuild_if_expired?: boolean; page_size?: number; expected_generation?: number }) =>
+    request<SyncResult>('POST', `/subscriptions/${id}/sync`, body ?? { mode: 'auto' }),
+  rebuildSubscription: (id: number) => request<SyncResult>('POST', `/subscriptions/${id}/rebuild`, {}),
+  cancelSubscription: (id: number) =>
+    request<{ subscription_id: number; generation: number; removed_mirrors: number; orphaned_notes: number; retained_notes: number }>(
+      'POST',
+      `/subscriptions/${id}/cancel`,
+      {},
+    ),
+  resubscribe: (id: number) => request<{ subscription: SubscriptionInfo }>('POST', `/subscriptions/${id}/resubscribe`, {}),
+  mirror: (id: number) => request<MirrorView>('GET', `/subscriptions/${id}/mirror`),
+  subscriptionStats: (id: number, pageSize = 50) =>
+    request<SubscriptionStats>('GET', `/subscriptions/${id}/stats?page_size=${pageSize}`),
+  annotations: (status?: 'attached' | 'orphaned', sourceId?: string) => {
+    const p = new URLSearchParams();
+    if (status) p.set('status', status);
+    if (sourceId) p.set('source_id', sourceId);
+    const qs = p.toString();
+    return request<{ annotations: AnnotationInfo[] }>('GET', `/annotations${qs ? '?' + qs : ''}`);
+  },
+  putAnnotation: (sourceId: string, sourceEventNo: number, patch: { color?: string | null; note?: string }) =>
+    request<{ annotation: AnnotationInfo }>(
+      'PUT',
+      `/annotations/${encodeURIComponent(sourceId)}/${sourceEventNo}`,
+      patch,
+    ),
+  clearAnnotation: (sourceId: string, sourceEventNo: number) =>
+    request<{ ok: boolean }>(
+      'DELETE',
+      `/annotations/${encodeURIComponent(sourceId)}/${sourceEventNo}`,
+    ),
 };

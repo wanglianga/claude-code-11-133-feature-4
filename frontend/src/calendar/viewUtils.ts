@@ -42,3 +42,27 @@ export function withAlpha(hex: string, alphaHex: string): string {
   if (/^#[0-9a-fA-F]{6}$/.test(hex)) return `${hex}${alphaHex}`;
   return hex;
 }
+
+/**
+ * 决定一个事件块使用的颜色：
+ * 镜像事件优先用用户登记的「本地颜色」，否则用日历颜色；本地事件始终用日历颜色。
+ */
+export function effectiveColor(opts: {
+  isMirror?: boolean;
+  localColor?: string | null;
+  calendarColor: string;
+}): string {
+  if (opts.isMirror && opts.localColor) return opts.localColor;
+  return opts.calendarColor;
+}
+
+/**
+ * 把 epoch 相对 UTC 整数分钟（自 2026-01-01T00:00Z）格式化为 RFC3339 标签。
+ * 纯 UTC 计算，绝不读取浏览器时区。
+ */
+export function utcLabelFromMin(utcMin: number): string {
+  const base = Date.UTC(2026, 0, 1, 0, 0) + utcMin * 60_000;
+  const d = new Date(base);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}T${p(d.getUTCHours())}:${p(d.getUTCMinutes())}Z`;
+}

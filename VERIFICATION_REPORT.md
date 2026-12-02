@@ -1,9 +1,9 @@
 # 端到端场景验证报告
 
-- 执行时间：2026-12-02 07:51:57 UTC
+- 执行时间：2026-12-02 10:59:06 UTC
 - 目标服务：`http://127.0.0.1:8000`
-- 运行批次：`73a71c96`
-- 结果：**37 通过 / 0 失败**
+- 运行批次：`e317f20e`
+- 结果：**66 通过 / 0 失败**
 
 | # | 检查项 | 结果 | 细节 |
 | --- | --- | --- | --- |
@@ -26,7 +26,7 @@
 | 17 | 拖动移动成功且保留原 UTC 时长 | ✅ PASS | duration=60 conflicts=2 |
 | 18 | 拖拽改结束：结束 UTC 更新且时长重新核正 | ✅ PASS | status=200 duration=105 |
 | 19 | 拖动后布局零遮挡 | ✅ PASS | [] |
-| 20 | 重排范围已记录且被拖片段落点正确 | ✅ PASS | changed_keys=['35d5bfab995f4eb6ae72aa54b6c0d5aa@2026-01-10'] 被拖片段新墙钟=630-735 |
+| 20 | 重排范围已记录且被拖片段落点正确 | ✅ PASS | changed_keys=['0fac3a95b7464f8dbccd879e90034bf0@2026-01-10'] 被拖片段新墙钟=630-735 |
 | 21 | 拖动后同列无遮挡（逐列校验） | ✅ PASS | [] |
 | 22 | 零解本地时间创建被拒绝(422) | ✅ PASS | status=422 |
 | 23 | 两解未明确选择返回409并带候选 | ✅ PASS |  |
@@ -44,3 +44,32 @@
 | 35 | 删除后分片不再包含长会 | ✅ PASS |  |
 | 36 | 详情/分片/服务端UTC记录一致（含跨午夜两片） | ✅ PASS | x_slices=2 |
 | 37 | 临时日历清理（级联删除） | ✅ PASS |  |
+| 38 | [订阅] 源模拟端可重置到初始 demo 源 | ✅ PASS | status=200 |
+| 39 | [订阅] 源清单含 partner-acme（快照号/序号/保留位） | ✅ PASS | acme={'source_id': 'partner-acme', 'name': 'ACME 合作方共享日历', 'snapshot_id': 5, 'event_count': 5, 'latest_seq': 5, 'retained_from': 1} |
+| 40 | [源端] 完整清单第 1 页有 next_page/has_more，无结束标记 | ✅ PASS | p1.has_more=True end=False |
+| 41 | [源端] 末页有明确 end_of_list 与 listing_hash 全量指纹 | ✅ PASS | hash=eaacce0675 |
+| 42 | [订阅] 创建订阅并初始完整同步（镜像 5 项） | ✅ PASS | status=201 |
+| 43 | [订阅] 镜像键为源事件号（101..105），标记只读镜像 | ✅ PASS | nos=[101, 102, 103, 104, 105] |
+| 44 | [订阅] 镜像进入日历网格（标记 is_mirror） | ✅ PASS | mirror_slices=6 |
+| 45 | [订阅] 镜像只读：直接 PATCH 被拒（403） | ✅ PASS | status=403 |
+| 46 | [源端] 源删除事件 102 | ✅ PASS |  |
+| 47 | [订阅] 快照同步后源删除的会议从镜像消失、其余仍在 | ✅ PASS | stats={'created': 0, 'updated': 0, 'removed': 1, 'resurrected_skipped': 0, 'stale_skipped': 0, 'orphaned_notes': 0, 'notes_reattached': 0} |
+| 48 | [订阅] 完整清单分页（大小2）全部页齐后不误删未翻到的后页 | ✅ PASS | pages=2 stats={'created': 0, 'updated': 0, 'removed': 0, 'resurrected_skipped': 0, 'stale_skipped': 0, 'orphaned_notes': 0, 'notes_reattached': 0} |
+| 49 | [备注] 为源事件登记本地颜色与私密备注（attached） | ✅ PASS | status=attached |
+| 50 | [备注] 网格切片带出本地颜色与私密备注标记 | ✅ PASS |  |
+| 51 | [备注] 源删除后备注保留为失去来源（orphaned） | ✅ PASS | orphans=[(103, 'orphaned')] |
+| 52 | [备注] 源事件号不复用：同名新事件不自动继承旧备注 | ✅ PASS |  |
+| 53 | [源端] 删除后复用源事件号触发协议冲突（409） | ✅ PASS | status=409 |
+| 54 | [订阅] 源身份不同+事件号相同：两条镜像互不相干 | ✅ PASS | uid_a=ecc4f9b8 uid_b=07c62a6e |
+| 55 | [订阅] 重复订阅同源被拒（409） | ✅ PASS | status=409 |
+| 56 | [千项] 订阅 1000 项源，镜像 1000 项 | ✅ PASS | mirror=1000 |
+| 57 | [千项] 只改两项删一项：增量字节/访问远小于完整清单 | ✅ PASS | full=121365B/20req  inc=615B/1req |
+| 58 | [千项] 强制游标过期 -> 安全重建（不再猜后续位置） | ✅ PASS | rebuilt=True |
+| 59 | [千项] 重建后 999 项、改两项吸收新标题、删一项消失 | ✅ PASS | count=999 t777=BULK-777-EDITED |
+| 60 | [取消] 取消订阅移除可见镜像日历、保留私密备注（转失去来源） | ✅ PASS | removed=4 cals 5->4 |
+| 61 | [取消] 取消后旧代数后台批次被丢弃（409，不重新挂回） | ✅ PASS | status=409 |
+| 62 | [取消] 取消后网格中不再有该源镜像（未重新挂回） | ✅ PASS | left=0 |
+| 63 | [重建] 取消后重新激活订阅（备注按源号挂回） | ✅ PASS | status=200 |
+| 64 | [重建] 强制完整重建成功 | ✅ PASS |  |
+| 65 | [重建] 重建中取消：取消后该订阅无镜像残留（calendar_id 置空、无镜像事件） | ✅ PASS | active=False cal=None mirror=0 |
+| 66 | [订阅] 端到端订阅场景全部执行完毕 | ✅ PASS |  |

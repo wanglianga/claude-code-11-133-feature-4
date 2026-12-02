@@ -36,6 +36,7 @@ interface Props {
   conflictUids: Set<string>;
   onCreateSelection: (date: string, startMin: number, endMin: number) => void;
   onEdit: (ev: EventInfo) => void;
+  onOpenMirror?: (slice: import('../api/client').Slice) => void;
   onMove: (uid: string, date: string, startMin: number) => void;
   onResize: (uid: string, date: string, endMin: number) => void;
 }
@@ -148,8 +149,11 @@ export default function DayColumn(p: Props) {
     if (!d) return;
     if (d.kind === 'move') {
       const ev = p.eventById.get(d.uid);
-      if (!d.pointerMoved && ev) p.onEdit(ev);
-      else p.onMove(d.uid, p.dateStr, d.curStartMin);
+      if (!d.pointerMoved && ev) {
+        const slice = p.day.slices.find((s) => s.event_uid === d.uid);
+        if (slice?.is_mirror) p.onOpenMirror?.(slice);
+        else p.onEdit(ev);
+      } else p.onMove(d.uid, p.dateStr, d.curStartMin);
     } else if (d.kind === 'resize') {
       const ev = p.eventById.get(d.uid);
       if (!d.pointerMoved && ev) p.onEdit(ev);

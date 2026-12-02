@@ -61,6 +61,12 @@ def event_dict(e: Event) -> dict[str, Any]:
         "duration_min": e.duration_min,
         "revision": e.revision,
         "seed_key": e.seed_key,
+        # ---- 订阅镜像标记（本地事件均为 origin=local）----
+        "origin": getattr(e, "origin", "local") or "local",
+        "subscription_id": getattr(e, "subscription_id", None),
+        "source_id": getattr(e, "source_id", None),
+        "source_event_no": getattr(e, "source_event_no", None),
+        "is_mirror": (getattr(e, "origin", "local") or "local") == "mirror",
         "created_at": e.created_at.isoformat() if e.created_at else None,
         "updated_at": e.updated_at.isoformat() if e.updated_at else None,
     }
@@ -296,13 +302,53 @@ def _events_in_utc_window(db: Session, user: User, utc_lo: int, utc_hi: int, cal
     return list(db.scalars(stmt).all())
 
 
-def _slice_dict(sl: tz.DaySlice, day_start_abs: int, ev: Event, cal: Calendar) -> dict[str, Any]:
+def _load_annotations_for_events(
+    db: Session, user: User, events: list[Event]
+) -> dict[str, dict[int, dict[str, Any]]]:
+    """为镜像事件加载本地颜色/私密备注，按 source_id -> source_event_no 索引。"""
+    from .models import MirrorAnnotation
+
+    keys = {
+        (e.source_id, e.source_event_no)
+        for e in events
+        if (getattr(e, "origin", "local") or "local") == "mirror" and e.source_id is not None
+    }
+    if not keys:
+        return {}
+    source_ids = {sid for sid, _ in keys}
+    rows = db.scalars(
+        select(MirrorAnnotation).where(
+            MirrorAnnotation.owner_id == user.id,
+            MirrorAnnotation.source_id.in_(source_ids),
+        )
+    ).all()
+    out: dict[str, dict[int, dict[str, Any]]] = {}
+    for a in rows:
+        if (a.source_id, a.source_event_no) in keys:
+            out.setdefault(a.source_id, {})[a.source_event_no] = {
+                "color": a.color,
+                "note": a.note,
+                "status": a.status,
+            }
+    return out
+
+
+def _slice_dict(sl: tz.DaySlice, day_start_abs: int, ev: Event, cal: Calendar,
+                annot: dict[str, Any] | None = None) -> dict[str, Any]:
     def rel(p: tz.GeometryPiece) -> dict[str, Any]:
         d = p.to_dict()
         d["start_local_min"] = p.start_local_min - day_start_abs
         d["end_local_min"] = p.end_local_min - day_start_abs
         return d
 
+    is_mirror = (getattr(ev, "origin", "local") or "local") == "mirror"
+    local_color = None
+    private_note = ""
+    has_note = False
+    if is_mirror and annot:
+        local_color = annot.get("color")
+        private_note = annot.get("note") or ""
+        has_note = bool(private_note)
     return {
         "key": f"{ev.uid}@{sl.date}",
         "event_uid": ev.uid,
@@ -314,6 +360,14 @@ def _slice_dict(sl: tz.DaySlice, day_start_abs: int, ev: Event, cal: Calendar) -
         "description": ev.description or "",
         "created_zone_id": ev.created_zone_id,
         "revision": ev.revision,
+        # ---- 订阅镜像标记：前端据此只读渲染、按本地颜色上色、显示私密备注标记 ----
+        "origin": "mirror" if is_mirror else "local",
+        "is_mirror": is_mirror,
+        "source_id": getattr(ev, "source_id", None),
+        "source_event_no": getattr(ev, "source_event_no", None),
+        "local_color": local_color,
+        "private_note": private_note,
+        "has_private_note": has_note,
         "date": sl.date,
         "start_utc_min": sl.start_utc_min,
         "end_utc_min": sl.end_utc_min,
@@ -326,8 +380,10 @@ def _slice_dict(sl: tz.DaySlice, day_start_abs: int, ev: Event, cal: Calendar) -
 
 
 def build_day_payload(db: Session, user: User, table: dict[str, Any], zone: tz.Zone,
-                      date_str: str, events: list[Event], calendars: dict[int, Calendar]) -> dict[str, Any]:
+                      date_str: str, events: list[Event], calendars: dict[int, Calendar],
+                      annotations: dict[str, dict[int, dict[str, Any]]] | None = None) -> dict[str, Any]:
     day_start_abs, day_end_abs = tz.day_wall_bounds(date_str, table)
+    annotations = annotations or {}
     slices: list[dict[str, Any]] = []
     for ev in events:
         sl = tz.slice_event_to_day(ev.uid, ev.start_utc_min, ev.end_utc_min, zone, date_str)
@@ -336,7 +392,10 @@ def build_day_payload(db: Session, user: User, table: dict[str, Any], zone: tz.Z
         cal = calendars.get(ev.calendar_id)
         if cal is None:  # pragma: no cover
             continue
-        slices.append(_slice_dict(sl, day_start_abs, ev, cal))
+        annot = None
+        if (getattr(ev, "origin", "local") or "local") == "mirror" and ev.source_id is not None:
+            annot = annotations.get(ev.source_id, {}).get(ev.source_event_no)
+        slices.append(_slice_dict(sl, day_start_abs, ev, cal, annot))
 
     items = [
         LayoutItem(
@@ -389,10 +448,15 @@ def build_grid(db: Session, user: User, zone_id: str, start_date: str, days: int
         c.id: c for c in db.scalars(select(Calendar).where(Calendar.id.in_(cal_ids or [0]))).all()
     }
 
+    # 镜像事件的本地颜色/私密备注（用户私有，按源身份+源事件号归属）
+    annotations = _load_annotations_for_events(db, user, events)
+
     day_payloads: list[dict[str, Any]] = []
     cur = d0
     for _ in range(days):
-        day_payloads.append(build_day_payload(db, user, table, zone, cur.isoformat(), events, calendars))
+        day_payloads.append(
+            build_day_payload(db, user, table, zone, cur.isoformat(), events, calendars, annotations)
+        )
         cur += timedelta(days=1)
 
     # UTC 真实交叠冲突对（半开，终点==起点不算）

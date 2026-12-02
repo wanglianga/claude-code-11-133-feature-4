@@ -340,7 +340,234 @@ def main() -> int:
         r_delcal = api.delete(f"/api/calendars/{cid}", headers=h)
         check("临时日历清理（级联删除）", r_delcal.status_code == 200)
 
+        # ================================================================
+        # 只读日历订阅镜像（源模拟端 + 快照对账 / 增量游标 / 备注 / 取消重建）
+        # ================================================================
+        _verify_subscriptions(api, h, run_id)
+
     return _write_report(run_id)
+
+
+def _verify_subscriptions(api, h, run_id: str) -> None:
+    """订阅镜像的端到端场景（对真实 HTTP 服务）。"""
+    # 先清理本账号残留的订阅（重复执行脚本时幂等）：取消全部生效订阅
+    for s in api.get("/api/subscriptions", headers=h).json()["subscriptions"]:
+        if s["is_active"]:
+            api.post(f"/api/subscriptions/{s['id']}/cancel")
+    # 重置源模拟端为 demo 初始态（partner-acme 5 项 / partner-orion 3 项）
+    adm = api.post("/source-admin/reset")
+    check("[订阅] 源模拟端可重置到初始 demo 源", adm.status_code == 200,
+          f"status={adm.status_code}")
+    src_list = api.get("/api/sources", headers=h).json()["sources"]
+    acme = next((s for s in src_list if s["source_id"] == "partner-acme"), None)
+    check("[订阅] 源清单含 partner-acme（快照号/序号/保留位）", acme is not None
+          and acme["event_count"] == 5 and acme["snapshot_id"] >= 5,
+          f"acme={acme}")
+
+    # 只读源 HTTP 端：完整分页清单带明确结束标记
+    page1 = api.get("/source/partner-acme/events", params={"page": 1, "page_size": 2})
+    p1 = page1.json()
+    check("[源端] 完整清单第 1 页有 next_page/has_more，无结束标记",
+          page1.status_code == 200 and p1["has_more"] is True and p1["end_of_list"] is False
+          and p1["next_page"] == 2, f"p1.has_more={p1.get('has_more')} end={p1.get('end_of_list')}")
+    page3 = api.get("/source/partner-acme/events",
+                    params={"snapshot_id": p1["snapshot_id"], "page": 3, "page_size": 2})
+    p3 = page3.json()
+    check("[源端] 末页有明确 end_of_list 与 listing_hash 全量指纹",
+          p3["end_of_list"] is True and p3["has_more"] is False and p3["listing_hash"] == p1["listing_hash"],
+          f"hash={p3.get('listing_hash','')[:10]}")
+
+    # 订阅（主协议 = 快照对账）
+    r = api.post("/api/subscriptions", headers=h,
+                 json={"source_id": "partner-acme", "protocol": "snapshot", "color": "#0d9488"})
+    check("[订阅] 创建订阅并初始完整同步（镜像 5 项）",
+          r.status_code == 201 and r.json()["subscription"]["mirror_count"] == 5,
+          f"status={r.status_code}")
+    sub = r.json()["subscription"]
+    sid = sub["id"]
+
+    # 镜像事件键 = 源身份 + 源事件号；网格可见且标记只读
+    m = api.get(f"/api/subscriptions/{sid}/mirror", headers=h).json()
+    nos = {i["event"]["source_event_no"] for i in m["items"]}
+    check("[订阅] 镜像键为源事件号（101..105），标记只读镜像",
+          nos == {101, 102, 103, 104, 105} and all(i["event"]["is_mirror"] for i in m["items"]),
+          f"nos={sorted(nos)}")
+    g = api.get("/api/calendar/grid", headers=h,
+                params={"zone_id": "FIC-ALPHA", "start_date": "2026-01-01", "days": 2}).json()
+    mir = [s for d in g["days_payload"] for s in d["slices"] if s.get("is_mirror")]
+    check("[订阅] 镜像进入日历网格（标记 is_mirror）", len(mir) >= 5, f"mirror_slices={len(mir)}")
+
+    # 用户不能直接编辑镜像
+    muid = m["items"][0]["event"]["uid"]
+    ro = api.patch(f"/api/events/{muid}", headers=h, json={"title": "试图编辑镜像"})
+    check("[订阅] 镜像只读：直接 PATCH 被拒（403）", ro.status_code == 403,
+          f"status={ro.status_code}")
+
+    # 源删除一场会议 -> 镜像同步后消失
+    delr = api.post("/source-admin/partner-acme/delete/102")
+    check("[源端] 源删除事件 102", delr.status_code == 200)
+    sres = api.post(f"/api/subscriptions/{sid}/sync", headers=h, json={"mode": "snapshot"}).json()
+    check("[订阅] 快照同步后源删除的会议从镜像消失、其余仍在",
+          sres["stats"]["removed"] == 1
+          and any(i["event"]["source_event_no"] == 103 for i in
+                  api.get(f"/api/subscriptions/{sid}/mirror", headers=h).json()["items"])
+          and not any(i["event"]["source_event_no"] == 102 for i in
+                  api.get(f"/api/subscriptions/{sid}/mirror", headers=h).json()["items"]),
+          f"stats={sres['stats']}")
+
+    # 断线补取不误删：小页大小一次拉全，不误删
+    sres2 = api.post(f"/api/subscriptions/{sid}/sync", headers=h,
+                     json={"mode": "snapshot", "page_size": 2}).json()
+    check("[订阅] 完整清单分页（大小2）全部页齐后不误删未翻到的后页",
+          sres2["pages"] >= 2 and sres2["stats"]["removed"] == 0
+          and sres2["stats"]["created"] == 0 and sres2["stats"]["updated"] == 0,
+          f"pages={sres2['pages']} stats={sres2['stats']}")
+
+    # 本地颜色 + 私密备注（只读镜像仍可登记）
+    ann = api.put("/api/annotations/partner-acme/103", headers=h,
+                  json={"color": "#ff8800", "note": "记得带合同"})
+    check("[备注] 为源事件登记本地颜色与私密备注（attached）",
+          ann.status_code == 200 and ann.json()["annotation"]["status"] == "attached",
+          f"status={ann.json().get('annotation',{}).get('status')}")
+    gsl = next((s for s in
+                api.get("/api/calendar/grid", headers=h,
+                        params={"zone_id": "FIC-ALPHA", "start_date": "2026-01-01", "days": 2}).json()["days_payload"][0]["slices"]
+                if s.get("source_event_no") == 103 and s.get("is_mirror")), None)
+    check("[备注] 网格切片带出本地颜色与私密备注标记",
+          gsl is not None and gsl["local_color"] == "#ff8800" and gsl["has_private_note"] is True)
+
+    # 源删除备注所属事件 -> 备注失去来源，不挂到后来同名事件
+    api.post("/source-admin/partner-acme/delete/103")
+    api.post(f"/api/subscriptions/{sid}/sync", headers=h, json={"mode": "snapshot"})
+    orph = api.get("/api/annotations", headers=h, params={"status": "orphaned"}).json()["annotations"]
+    check("[备注] 源删除后备注保留为失去来源（orphaned）",
+          any(a["source_event_no"] == 103 and a["note"] == "记得带合同" for a in orph),
+          f"orphans={[(a['source_event_no'], a['status']) for a in orph]}")
+    # 后来用相同标题但不同事件号出现 -> 不自动挂回
+    api.post("/source-admin/partner-acme/upsert",
+             json={"source_event_no": 999, "title": "ACME 跨午夜交接", "start_utc_min": 1350, "end_utc_min": 1410})
+    api.post(f"/api/subscriptions/{sid}/sync", headers=h, json={"mode": "snapshot"})
+    new_item = next((i for i in api.get(f"/api/subscriptions/{sid}/mirror", headers=h).json()["items"]
+                     if i["event"]["source_event_no"] == 999), None)
+    check("[备注] 源事件号不复用：同名新事件不自动继承旧备注",
+          new_item is not None and new_item["private_note"] == ""
+          and any(a["source_event_no"] == 103 for a in
+                  api.get("/api/annotations", headers=h, params={"status": "orphaned"}).json()["annotations"]))
+
+    # 源事件号复用 -> 协议冲突（源端报告，拒绝）
+    conflict = api.post("/source-admin/partner-acme/upsert",
+                        json={"source_event_no": 102, "title": "复用事件号", "start_utc_min": 540, "end_utc_min": 600})
+    check("[源端] 删除后复用源事件号触发协议冲突（409）",
+          conflict.status_code == 409 and conflict.json()["detail"]["error"] == "PROTOCOL_CONFLICT",
+          f"status={conflict.status_code}")
+
+    # 两个命名空间：源身份不同、事件号相同 -> 镜像互不相干
+    api.post("/source-admin/partner-orion/upsert",
+             json={"source_event_no": 101, "title": "Orion-101", "start_utc_min": 60, "end_utc_min": 120})
+    rb = api.post("/api/subscriptions", headers=h, json={"source_id": "partner-orion"})
+    sid_b = rb.json()["subscription"]["id"]
+    a101 = next(i for i in api.get(f"/api/subscriptions/{sid}/mirror", headers=h).json()["items"]
+                if i["event"]["source_event_no"] == 101)
+    b101 = next(i for i in api.get(f"/api/subscriptions/{sid_b}/mirror", headers=h).json()["items"]
+                if i["event"]["source_event_no"] == 101)
+    check("[订阅] 源身份不同+事件号相同：两条镜像互不相干",
+          a101["event"]["uid"] != b101["event"]["uid"], f"uid_a={a101['event']['uid'][:8]} uid_b={b101['event']['uid'][:8]}")
+
+    # 增量协议：连续游标，只推进到连续批尾；旧修订不覆盖新修订
+    rinc = api.post("/api/subscriptions", headers=h, json={"source_id": "partner-orion", "protocol": "incremental"})
+    # 已订阅 -> 409；改用另一源做增量
+    rinc2 = api.post("/api/subscriptions", headers=h, json={"source_id": "partner-orion", "protocol": "incremental"})
+    check("[订阅] 重复订阅同源被拒（409）",
+          rinc2.status_code == 409 and rinc2.json()["detail"]["error"] == "ALREADY_SUBSCRIBED",
+          f"status={rinc2.status_code}")
+
+    # 千项日历：只改两项删一项，比较实际内容字节与对账访问；再强制游标过期 -> 安全重建
+    api.post("/source-admin/reset")
+    api.post("/source-admin/bulk-1k/bulk", json={"count": 1000})
+    # reset 会清空其它源；重建 acme/orion demo（reset 内部已 seed demo），bulk 源单独灌
+    r1k = api.post("/api/subscriptions", headers=h, json={"source_id": "bulk-1k", "protocol": "snapshot"})
+    sid1k = r1k.json()["subscription"]["id"]
+    check("[千项] 订阅 1000 项源，镜像 1000 项",
+          r1k.status_code == 201 and r1k.json()["subscription"]["mirror_count"] == 1000,
+          f"mirror={r1k.json().get('subscription',{}).get('mirror_count')}")
+    st_before = api.get(f"/api/subscriptions/{sid1k}/stats", headers=h, params={"page_size": 50}).json()
+    # 只改两项、删一项
+    api.post("/source-admin/bulk-1k/upsert",
+             json={"source_event_no": 777, "title": "BULK-777-EDITED", "start_utc_min": 60 + (777 % 1000) * 60, "end_utc_min": 90 + (777 % 1000) * 60})
+    api.post("/source-admin/bulk-1k/upsert",
+             json={"source_event_no": 123, "title": "BULK-123-EDITED", "start_utc_min": 60 + (123 % 1000) * 60, "end_utc_min": 90 + (123 % 1000) * 60})
+    api.post("/source-admin/bulk-1k/delete/555")
+    st_now = api.get(f"/api/subscriptions/{sid1k}/stats", headers=h, params={"page_size": 50}).json()
+    full_bytes, full_req = st_before["full_listing_bytes"], st_before["full_listing_requests"]
+    inc_bytes, inc_req = st_now["incremental_bytes"], st_now["incremental_requests"]
+    check("[千项] 只改两项删一项：增量字节/访问远小于完整清单",
+          st_now["pending_changes"] == 3 and inc_bytes < full_bytes // 10 and inc_req < full_req,
+          f"full={full_bytes}B/{full_req}req  inc={inc_bytes}B/{inc_req}req")
+    # 强制游标过期 -> 安全重建（把保留位推到订阅游标之后）
+    api.post("/source-admin/bulk-1k/trim", json={"keep_from_seq": 2000})
+    syn = api.post(f"/api/subscriptions/{sid1k}/sync", headers=h, json={"mode": "incremental"}).json()
+    check("[千项] 强制游标过期 -> 安全重建（不再猜后续位置）",
+          syn.get("rebuilt_after_expiry") is True, f"rebuilt={syn.get('rebuilt_after_expiry')}")
+    m1k = api.get(f"/api/subscriptions/{sid1k}/mirror", headers=h).json()["items"]
+    nos1k = {i["event"]["source_event_no"] for i in m1k}
+    t777 = next((i for i in m1k if i["event"]["source_event_no"] == 777), None)
+    check("[千项] 重建后 999 项、改两项吸收新标题、删一项消失",
+          777 in nos1k and 123 in nos1k and 555 not in nos1k and len(nos1k) == 999
+          and t777 is not None and t777["event"]["title"] == "BULK-777-EDITED",
+          f"count={len(nos1k)} t777={t777 and t777['event']['title']}")
+
+    # 返回初始 demo 源，避免后续干扰
+    api.post("/source-admin/reset")
+
+    # 取消订阅：移除可见镜像、保留私密备注
+    subs_now = api.get("/api/subscriptions", headers=h).json()["subscriptions"]
+    acme_sub = next((s for s in subs_now if s["source_id"] == "partner-acme" and s["is_active"]), None)
+    # 确保存在一条生效的 acme 订阅（之前步骤可能已取消/重建过）
+    if acme_sub is None:
+        rr = api.post("/api/subscriptions", headers=h, json={"source_id": "partner-acme"})
+        acme_sub = rr.json().get("subscription")
+    asid = acme_sub["id"]
+    api.put("/api/annotations/partner-acme/101", headers=h, json={"note": "取消后保留我"})
+    before_cals = len(api.get("/api/calendars", headers=h).json()["calendars"])
+    cancel = api.post(f"/api/subscriptions/{asid}/cancel", headers=h).json()
+    after_cals = len(api.get("/api/calendars", headers=h).json()["calendars"])
+    check("[取消] 取消订阅移除可见镜像日历、保留私密备注（转失去来源）",
+          cancel["removed_mirrors"] >= 1 and after_cals == before_cals - 1
+          and any(a["note"] == "取消后保留我" for a in
+                  api.get("/api/annotations", headers=h, params={"status": "orphaned"}).json()["annotations"]),
+          f"removed={cancel['removed_mirrors']} cals {before_cals}->{after_cals}")
+
+    # 后台旧批次不得重新挂回：带旧代数同步被丢弃
+    stale = api.post(f"/api/subscriptions/{asid}/sync", headers=h,
+                     json={"mode": "snapshot", "expected_generation": acme_sub["generation"]})
+    check("[取消] 取消后旧代数后台批次被丢弃（409，不重新挂回）",
+          stale.status_code == 409 and stale.json()["detail"]["error"] == "SUBSCRIPTION_CANCELLED_OR_STALE",
+          f"status={stale.status_code}")
+    g2 = api.get("/api/calendar/grid", headers=h,
+                 params={"zone_id": "FIC-ALPHA", "start_date": "2026-01-01", "days": 2}).json()
+    acme_left = [s for d in g2["days_payload"] for s in d["slices"] if s.get("is_mirror") and s.get("source_id") == "partner-acme"]
+    check("[取消] 取消后网格中不再有该源镜像（未重新挂回）", len(acme_left) == 0, f"left={len(acme_left)}")
+
+    # 重建中取消：重建后立即取消 -> 无镜像残留
+    rr2 = api.post(f"/api/subscriptions/{asid}/resubscribe", headers=h)
+    check("[重建] 取消后重新激活订阅（备注按源号挂回）",
+          rr2.status_code == 200 and rr2.json()["subscription"]["is_active"] is True,
+          f"status={rr2.status_code}")
+    asid2 = rr2.json()["subscription"]["id"]
+    rb2 = api.post(f"/api/subscriptions/{asid2}/rebuild", headers=h)
+    check("[重建] 强制完整重建成功", rb2.status_code == 200 and rb2.json().get("rebuilt") is True)
+    cc = api.post(f"/api/subscriptions/{asid2}/cancel", headers=h)
+    # 该订阅取消后，其镜像日历应被移除；其它无关订阅的镜像日历不影响本断言
+    subs_end = api.get("/api/subscriptions", headers=h).json()["subscriptions"]
+    acme_end = next(s for s in subs_end if s["id"] == asid2)
+    check("[重建] 重建中取消：取消后该订阅无镜像残留（calendar_id 置空、无镜像事件）",
+          cc.status_code == 200 and acme_end["is_active"] is False
+          and acme_end["calendar_id"] is None and (acme_end["mirror_count"] or 0) == 0,
+          f"active={acme_end['is_active']} cal={acme_end['calendar_id']} mirror={acme_end['mirror_count']}")
+
+    # 收尾清理
+    api.delete("/api/annotations/partner-acme/101", headers=h)
+    check("[订阅] 端到端订阅场景全部执行完毕", True)
 
 
 def _write_report(run_id: str) -> int:

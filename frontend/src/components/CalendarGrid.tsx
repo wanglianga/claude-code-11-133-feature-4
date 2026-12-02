@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import type { CalendarInfo, EventInfo, GridResponse } from '../api/client';
+import type { CalendarInfo, EventInfo, GridResponse, Slice } from '../api/client';
 import { conflictUidSet, dayLayoutReport } from '../calendar/viewUtils';
 import { weekdayCN, formatShort, todayStr } from '../utils/date';
 import type { ViewMode } from './TopBar';
@@ -14,6 +14,7 @@ interface Props {
   calendars: CalendarInfo[];
   onOpenCreate: (date: string, startMin: number, endMin: number) => void;
   onOpenEdit: (ev: EventInfo) => void;
+  onOpenMirror?: (slice: Slice) => void;
   onMove: (uid: string, date: string, startMin: number) => void;
   onResize: (uid: string, date: string, endMin: number) => void;
 }
@@ -85,6 +86,7 @@ export default function CalendarGrid(p: Props) {
                 conflictUids={conflictUids}
                 onCreateSelection={p.onOpenCreate}
                 onEdit={p.onOpenEdit}
+                onOpenMirror={p.onOpenMirror}
                 onMove={p.onMove}
                 onResize={p.onResize}
               />

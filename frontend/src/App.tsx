@@ -13,6 +13,8 @@ import {
   type EventInfo,
   type GridResponse,
   type OffsetTable,
+  type Slice,
+  type SubscriptionInfo,
   type UserInfo,
 } from './api/client';
 import { getZone, resolveDateTime, formatUtcMin } from './core/tz';
@@ -26,6 +28,8 @@ import CalendarGrid from './components/CalendarGrid';
 import EventModal, { type ModalState } from './components/EventModal';
 import AmbiguousChoiceDialog from './components/AmbiguousChoiceDialog';
 import Diagnostics, { type DiffRecord } from './components/Diagnostics';
+import MirrorDrawer from './components/MirrorDrawer';
+import SubscriptionsPanel from './components/SubscriptionsPanel';
 
 interface Toast {
   id: number;
@@ -49,6 +53,11 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [diagOpen, setDiagOpen] = useState(false);
   const [lastDiff, setLastDiff] = useState<DiffRecord | null>(null);
+  // 订阅相关
+  const [subsOpen, setSubsOpen] = useState(false);
+  const [subscriptions, setSubscriptions] = useState<SubscriptionInfo[]>([]);
+  const [orphanNoteCount, setOrphanNoteCount] = useState(0);
+  const [mirrorSlice, setMirrorSlice] = useState<Slice | null>(null);
   // 拖拽/改结束落到回拨重复窗口时，等待用户明确选择早一次/晚一次
   const [pendingChoice, setPendingChoice] = useState<{
     kind: 'move' | 'resize';
@@ -102,11 +111,28 @@ export default function App() {
       .table()
       .then(setTable)
       .catch((e) => notify(`偏移表加载失败：${e.message}`, 'error'));
-    api
-      .calendars()
-      .then((r) => setCalendars(r.calendars))
-      .catch((e) => notify(`日历加载失败：${e.message}`, 'error'));
+    loadCalendars(true).catch((e) => notify(`日历加载失败：${e.message}`, 'error'));
+    refreshSubscriptions().catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, notify]);
+
+  async function loadCalendars(initial = false): Promise<void> {
+    const r = await api.calendars();
+    setCalendars(r.calendars);
+    if (initial && selectedCalId == null) {
+      // 保持“全部日历”默认；不自动选择
+    }
+  }
+
+  async function refreshSubscriptions(): Promise<void> {
+    try {
+      const [u, o] = await Promise.all([api.subscriptions(), api.annotations('orphaned')]);
+      setSubscriptions(u.subscriptions);
+      setOrphanNoteCount(o.annotations.length);
+    } catch {
+      /* 未登录或网络问题：忽略 */
+    }
+  }
 
   useEffect(() => {
     localStorage.setItem(ZONE_KEY, zoneId);
@@ -134,6 +160,18 @@ export default function App() {
 
   useEffect(() => {
     void loadGrid();
+  }, [loadGrid]);
+
+  // 订阅变更后（同步/取消/重建/备注）刷新日历（镜像日历启停）、订阅计数与网格
+  const afterSubscriptionChange = useCallback(async () => {
+    try {
+      await loadCalendars();
+      await refreshSubscriptions();
+      await loadGrid();
+    } catch {
+      /* noop */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadGrid]);
 
   function handleLogout() {
@@ -362,6 +400,9 @@ export default function App() {
           diagnosticsOpen={diagOpen}
           onToggleDiagnostics={() => setDiagOpen((v) => !v)}
           tzCoverage={coverage}
+          subscriptionCount={subscriptions.filter((s) => s.is_active).length}
+          orphanNoteCount={orphanNoteCount}
+          onOpenSubscriptions={() => setSubsOpen(true)}
         />
 
         <main className="content">
@@ -385,6 +426,7 @@ export default function App() {
             calendars={calendars}
             onOpenCreate={openCreate}
             onOpenEdit={openEdit}
+            onOpenMirror={setMirrorSlice}
             onMove={handleMove}
             onResize={handleResize}
           />
@@ -415,6 +457,24 @@ export default function App() {
           candidates={pendingChoice.candidates}
           onChoose={choosePending}
           onCancel={() => setPendingChoice(null)}
+        />
+      )}
+
+      {subsOpen && (
+        <SubscriptionsPanel
+          onClose={() => setSubsOpen(false)}
+          onChanged={() => void afterSubscriptionChange()}
+          notify={notify}
+        />
+      )}
+
+      {mirrorSlice && (
+        <MirrorDrawer
+          slice={mirrorSlice}
+          subscriptionId={mirrorSlice.calendar_id}
+          onClose={() => setMirrorSlice(null)}
+          onSaved={() => void afterSubscriptionChange()}
+          notify={notify}
         />
       )}
 

@@ -14,17 +14,36 @@ from sqlalchemy import text
 from . import calendar_service as svc
 from .config import settings
 from .database import engine, init_db
-from .routers import auth, calendars, calendar_view, events, operations, tz as tz_router
+from .routers import (
+    auth,
+    calendars,
+    calendar_view,
+    events,
+    operations,
+    subscriptions as subscriptions_router,
+    tz as tz_router,
+)
 from . import tzengine
+from .source_api import app as source_app
+from .source_seed import seed_source
 
 app = FastAPI(
     title="Fictional TZ Calendar API",
     description=(
         "跨地区多时区日历：虚构偏移表驱动的本地/UTC 换算、零解拒绝与两解选择、"
-        "按显示区本地日切片、区间分栏布局、冲突提示、乐观修订与操作号幂等。"
+        "按显示区本地日切片、区间分栏布局、冲突提示、乐观修订与操作号幂等；"
+        "另含只读日历订阅镜像（源身份+源事件号键、固定快照号完整分页清单对账、"
+        "连续变更游标增量、墓碑与备注归属）。"
     ),
-    version="1.0.0",
+    version="1.1.0",
 )
+
+# 源模拟端作为只读子应用挂在 /source（真实 HTTP 端，供订阅与验证脚本）
+app.mount("/source", source_app)
+# 源模拟端 admin（仅本地开发/验证用；SOURCE_ADMIN_ENABLED=1 时启用）
+from .source_admin import app as source_admin_app  # noqa: E402
+
+app.mount("/source-admin", source_admin_app)
 
 
 @app.exception_handler(svc.ApiError)
@@ -47,11 +66,15 @@ app.include_router(tz_router.router)
 app.include_router(events.router)
 app.include_router(calendar_view.router)
 app.include_router(operations.router)
+app.include_router(subscriptions_router.router)
 
 
 @app.on_event("startup")
 def _startup() -> None:
     init_db()
+    # 幂等准备只读订阅源 demo 数据（partner-acme / partner-orion）
+    seed_source(reset=False)
+
 
 
 @app.get("/api/health", tags=["meta"])

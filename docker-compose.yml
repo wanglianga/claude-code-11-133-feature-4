@@ -27,6 +27,8 @@ services:
       DATABASE_URL: postgresql+psycopg://ccdev:ccdev@db:5432/ccdev
       TZ_TABLE_PATH: /app/tz/offset_table.json
       CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+      # 本地演示允许通过 /source-admin 驱动只读源模拟端（验证脚本用）。生产应移除/关闭。
+      SOURCE_ADMIN_ENABLED: "1"
     depends_on:
       db:
         condition: service_healthy

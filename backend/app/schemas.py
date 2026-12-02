@@ -86,3 +86,30 @@ class OperationQueryResponse(BaseModel):
     kind: str
     status_code: int
     response: dict | list | None = None
+
+
+# ---------------------------------------------------------------------------
+# 只读日历订阅
+# ---------------------------------------------------------------------------
+
+class SubscribeRequest(BaseModel):
+    source_id: str = Field(min_length=1, max_length=64)
+    protocol: Literal["snapshot", "incremental"] = Field(
+        default="snapshot", description="主协议=snapshot（完整清单对账）；incremental=连续游标增量"
+    )
+    color: str = Field(default="#0d9488", max_length=16)
+
+
+class SyncRequest(BaseModel):
+    # snapshot: 每次完整清单对账；incremental: 连续游标增量（过期时按策略安全重建）
+    mode: Literal["auto", "snapshot", "incremental"] = "auto"
+    rebuild_if_expired: bool = Field(default=True, description="增量游标过期时是否自动改为完整重建")
+    page_size: int = Field(default=50, ge=1, le=1000)
+    # 期望代数：若服务端订阅代数已变（被取消/被重建），该批次写入被丢弃（409）
+    expected_generation: int | None = None
+
+
+class AnnotationRequest(BaseModel):
+    # 本地颜色（可空表示不改）；note 不传则不改，传空串则清空文字
+    color: str | None = Field(default=None, max_length=16)
+    note: str | None = Field(default=None, max_length=10000)

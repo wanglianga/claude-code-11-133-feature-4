@@ -10,6 +10,9 @@ interface Props {
   diagnosticsOpen: boolean;
   onToggleDiagnostics: () => void;
   tzCoverage: string;
+  subscriptionCount: number;
+  orphanNoteCount: number;
+  onOpenSubscriptions: () => void;
 }
 
 const COLORS = ['#4f6ef7', '#db2777', '#16a34a', '#d97706', '#0ea5e9', '#7c3aed', '#e5484d', '#0d9488'];
@@ -99,6 +102,21 @@ export default function Sidebar(p: Props) {
             </button>
           </div>
         )}
+      </section>
+
+      <section className="side-section">
+        <h4>只读订阅</h4>
+        <button className="btn diag-toggle" onClick={p.onOpenSubscriptions}>
+          📡 订阅管理{p.subscriptionCount > 0 ? `（${p.subscriptionCount}）` : ''}
+        </button>
+        {p.orphanNoteCount > 0 && (
+          <div className="orphan-hint" onClick={p.onOpenSubscriptions} title="有失去来源的私密备注待处理">
+            🔖 {p.orphanNoteCount} 条失去来源的私密备注待处理
+          </div>
+        )}
+        <div className="side-subnote">
+          合作方日历以<b>源身份 + 源事件号</b>镜像，只读；可登记本地颜色与私密备注。
+        </div>
       </section>
 
       <section className="side-section">
